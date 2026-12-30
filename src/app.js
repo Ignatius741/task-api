@@ -7,7 +7,7 @@ function createApp() {
   app.use(express.json());
 
   app.get('/health', (req, res) => {
-   res.json({ status: 'ok', message: 'final demo', version: process.env.GIT_SHA || 'local' });
+   res.json({ status: 'ok', message: 'video demo', version: process.env.GIT_SHA || 'local' });
   });
 
   app.get('/tasks', (req, res) => res.json(store.list()));
