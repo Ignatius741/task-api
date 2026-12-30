@@ -1,0 +1,67 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main, 'feature/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.img.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: img
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - run: docker build --build-arg GIT_SHA=$GITHUB_SHA -t ${{ steps.img.outputs.image }} .
+      - name: Smoke test the container
+        run: |
+          docker run -d -p 3000:3000 ${{ steps.img.outputs.image }}
+          curl --fail --retry 10 --retry-delay 2 --retry-all-errors http://localhost:3000/health
+      - name: Push image (main only)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          docker push ${{ steps.img.outputs.image }}
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    concurrency: production
+    steps:
+      - name: Trigger Render deploy
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          IMAGE: ${{ needs.build.outputs.image }}
+        run: curl --fail -sS -G "$HOOK" --data-urlencode "imgURL=$IMAGE"
+      - name: Verify the new version is live
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          for i in $(seq 1 40); do
+            if curl -fsS --max-time 10 "$APP_URL/health" | grep -q "$GITHUB_SHA"; then
+              echo "Deployment verified"; exit 0
+            fi
+            sleep 15
+          done
+          echo "Health check failed"; exit 1
